@@ -32,8 +32,7 @@ try {
         -KeyLength 4096 `
         -KeyExportPolicy Exportable `
         -KeyUsage CertSign, CRLSign, DigitalSignature `
-        -ValidityPeriod Years `
-        -ValidityPeriodUnits 10 `
+        -NotAfter (Get-Date).AddYears(10) `
         -CertStoreLocation Cert:\LocalMachine\My
 
     Write-Host "Root CA created successfully: $($rootCA.Thumbprint)" -ForegroundColor Green
@@ -56,8 +55,7 @@ try {
         -Provider "Microsoft Enhanced RSA and AES Cryptographic Provider" `
         -KeyExportPolicy Exportable `
         -KeyUsage DigitalSignature `
-        -ValidityPeriod Years `
-        -ValidityPeriodUnits 3 `
+        -NotAfter (Get-Date).AddYears(3) `
         -CertStoreLocation Cert:\LocalMachine\My `
         -Signer $rootCA
 
