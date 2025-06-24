@@ -23,13 +23,18 @@ AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}
 DefaultDirName=c:\odoo\{#MyAppName}
 DisableDirPage=yes
-; Add digital signature information to reduce false positives
-SignTool=byparam $p
 ; Add version info to help with reputation
 VersionInfoVersion={#MyAppVersion}
 VersionInfoTextVersion={#MyAppVersion}
 VersionInfoDescription=Odoo AutoCAD Integration Tool
 VersionInfoCopyright=Copyright (C) 2025 承暉精品股份有限公司
+; 數位簽章配置 (需要有效的程式碼簽章憑證)
+; 方法1: 使用 PFX 檔案
+; SignTool=signtool /f "C:\path\to\certificate.pfx" /p "password" /t "http://timestamp.digicert.com" $f
+; 方法2: 使用憑證存放區中的憑證
+; SignTool=signtool /n "Certificate Subject Name" /t "http://timestamp.digicert.com" $f
+; 方法3: 使用 SHA256 簽章
+; SignTool=signtool /sha1 "thumbprint" /fd sha256 /tr "http://timestamp.digicert.com" /td sha256 $f
 ; "ArchitecturesAllowed=x64compatible" specifies that Setup cannot run
 ; on anything but x64 and Windows 11 on Arm.
 ArchitecturesAllowed=x64compatible
