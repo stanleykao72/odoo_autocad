@@ -10,12 +10,36 @@ from utility.util_odoo import UtilOdoo
 from utility.util_log import UtilLog
 from utility.autocad_backend_interface import AutoCADBackendInterface
 
+AUTO_DETECT_PROGID = "auto"
+# 自動偵測優先順序：先嘗試執行中的 ZWCAD，未啟動再回退 AutoCAD
+AUTO_DETECT_CANDIDATES = ("ZWCAD.Application", "AutoCAD.Application")
+
+
+def _cad_label_for_progid(progid):
+    """根據 ProgID 回傳友善的 CAD 顯示名稱"""
+    if not progid or progid == AUTO_DETECT_PROGID:
+        return "ZWCAD / AutoCAD"
+    low = str(progid).lower()
+    if low.startswith("zwcad"):
+        return "ZWCAD"
+    if low.startswith("autocad"):
+        return "AutoCAD"
+    return "CAD"
+
+
 def detect_autocad_versions():
-    """Detect installed AutoCAD versions from Windows registry.
-    Returns list of dicts: [{"version": "2014", "progid": "AutoCAD.Application.19", "name": "AutoCAD 2014"}, ...]
+    """Detect installed ZWCAD and AutoCAD versions from Windows registry.
+    Returns list of dicts:
+        [{"version": "auto", "year": "自動", "progid": "auto",
+          "name": "自動偵測 (ZWCAD / AutoCAD)", "vendor": "auto"},
+         {"version": "2026", "year": "2026", "progid": "ZWCAD.Application.2026",
+          "name": "ZWCAD 2026", "vendor": "zwcad"},
+         {"version": "19", "year": "2014", "progid": "AutoCAD.Application.19",
+          "name": "AutoCAD 2014", "vendor": "autocad"}, ...]
     """
+    ZWCAD_YEARS = ("2028", "2027", "2026", "2025", "2024", "2023", "2022", "2021", "2020")
     # version_num → (release_year, product_name)
-    KNOWN_VERSIONS = {
+    KNOWN_AUTOCAD_VERSIONS = {
         "19": ("2014", "AutoCAD 2014"),
         "20": ("2015", "AutoCAD 2015"),
         "20.1": ("2016", "AutoCAD 2016"),
@@ -29,25 +53,42 @@ def detect_autocad_versions():
     versions = []
     try:
         import winreg
-        # Check CLSID for AutoCAD.Application.XX
-        for ver_num, (year, name) in KNOWN_VERSIONS.items():
+        # 1. Check ZWCAD versions (ZWCAD.Application.<year>\CLSID)
+        for year in ZWCAD_YEARS:
+            progid = f"ZWCAD.Application.{year}"
+            try:
+                key = winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, f"{progid}\\CLSID")
+                winreg.CloseKey(key)
+                versions.append({
+                    "version": year, "year": year,
+                    "progid": progid, "name": f"ZWCAD {year}",
+                    "vendor": "zwcad",
+                })
+            except FileNotFoundError:
+                pass
+
+        # 2. Check AutoCAD versions (AutoCAD.Application.<ver>\CLSID)
+        for ver_num, (year, name) in KNOWN_AUTOCAD_VERSIONS.items():
             progid = f"AutoCAD.Application.{ver_num}"
             try:
                 key = winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, f"{progid}\\CLSID")
                 winreg.CloseKey(key)
                 versions.append({
                     "version": ver_num, "year": year,
-                    "progid": progid, "name": name
+                    "progid": progid, "name": name,
+                    "vendor": "autocad",
                 })
             except FileNotFoundError:
                 pass
     except Exception:
         pass
 
-    # Always include the generic one (connects to default/latest)
+    # Always include auto-detect as default (tries ZWCAD first, then AutoCAD)
     versions.insert(0, {
         "version": "auto", "year": "自動",
-        "progid": "AutoCAD.Application", "name": "AutoCAD (自動偵測)"
+        "progid": AUTO_DETECT_PROGID,
+        "name": "自動偵測 (ZWCAD / AutoCAD)",
+        "vendor": "auto",
     })
     return versions
 
@@ -85,7 +126,26 @@ class UtilAutoCAD(AutoCADBackendInterface):
         self.layout_name = None
         self.log = log_util
         self.odoo_util = odoo_util
-        self.autocad_progid = "AutoCAD.Application"  # default
+        self.autocad_progid = AUTO_DETECT_PROGID  # default: auto-detect ZWCAD -> AutoCAD
+        self.connected_progid = None
+
+    @property
+    def cad_name(self):
+        """目前連線中（或已選擇）的 CAD 名稱：'ZWCAD' / 'AutoCAD' / 'CAD'"""
+        target = self.connected_progid or self.autocad_progid
+        if target:
+            low = str(target).lower()
+            if low.startswith("zwcad"):
+                return "ZWCAD"
+            if low.startswith("autocad"):
+                return "AutoCAD"
+        return "CAD"
+
+    def _resolve_progid_candidates(self):
+        """回傳連線時要依序嘗試的 COM ProgID 清單"""
+        if not self.autocad_progid or self.autocad_progid == AUTO_DETECT_PROGID:
+            return list(AUTO_DETECT_CANDIDATES)
+        return [self.autocad_progid]
 
     def connected_autocad(self):
         if self.acad and self.doc:
@@ -95,33 +155,46 @@ class UtilAutoCAD(AutoCADBackendInterface):
 
     def connect_autocad(self, main_body):
         self.clear_main_body(main_body)
-        self.log.safe_log_insert("連接到 AutoCAD...\n")
+        target_label = _cad_label_for_progid(self.autocad_progid)
+        self.log.safe_log_insert(f"連接到 {target_label}...\n")
 
         try:
             # 初始化 COM — STA 模式
             pythoncom.CoInitialize()
 
             # 連接策略：GetActiveObject + 低階 pythoncom 重試
-            # GetActiveObject 連接到使用者已開啟的 AutoCAD（非新實例）
-            # AutoCAD 忙碌時 COM 呼叫會被 RPC_E_CALL_REJECTED 拒絕，需重試
+            # GetActiveObject 連接到使用者已開啟的 CAD（非新實例）
+            # CAD 忙碌時 COM 呼叫會被 RPC_E_CALL_REJECTED 拒絕，需重試
             RPC_E_CALL_REJECTED = -2147418111
 
-            try:
-                raw = pythoncom.GetActiveObject(self.autocad_progid)
-            except pythoncom.com_error:
+            raw = None
+            matched_progid = None
+            for candidate in self._resolve_progid_candidates():
+                try:
+                    raw = pythoncom.GetActiveObject(candidate)
+                    matched_progid = candidate
+                    break
+                except pythoncom.com_error:
+                    continue
+
+            if raw is None:
                 self.log.safe_log_insert(
-                    "未偵測到執行中的 AutoCAD，請先開啟 AutoCAD 並載入圖檔。\n")
+                    f"未偵測到執行中的 {target_label}，請先開啟 {target_label} 並載入圖檔。\n")
                 self.acad = None
+                self.doc = None
+                self.connected_progid = None
                 return
 
+            cad_label = _cad_label_for_progid(matched_progid)
             self.log.safe_log_insert(
-                f"已偵測到 AutoCAD 應用程式 ({self.autocad_progid})\n")
+                f"已偵測到 {cad_label} 應用程式 ({matched_progid})\n")
 
             # 重試取得 IDispatch + ActiveDocument（低階 COM 呼叫繞過 pywin32 封裝）
             retry_count = 10
             retry_delay = 1  # 秒
             self.doc = None
             self.acad = None
+            self.connected_progid = None
             all_rejected = True  # 是否每一次都是 RPC_E_CALL_REJECTED
             for attempt in range(retry_count):
                 try:
@@ -131,6 +204,7 @@ class UtilAutoCAD(AutoCADBackendInterface):
                     if doc_idisp:
                         self.acad = client.Dispatch(idisp)
                         self.doc = client.Dispatch(doc_idisp)
+                        self.connected_progid = matched_progid
                         self.log.safe_log_insert(
                             f"已獲取 ActiveDocument: {self.doc.Name}\n")
                         break
@@ -138,7 +212,7 @@ class UtilAutoCAD(AutoCADBackendInterface):
                     hr = e.args[0] if e.args else None
                     if hr == RPC_E_CALL_REJECTED:
                         self.log.safe_log_insert(
-                            f"AutoCAD 拒絕 COM 呼叫，重試... ({attempt + 1}/{retry_count})\n")
+                            f"{cad_label} 拒絕 COM 呼叫，重試... ({attempt + 1}/{retry_count})\n")
                     else:
                         all_rejected = False
                         self.log.safe_log_insert(
@@ -147,16 +221,17 @@ class UtilAutoCAD(AutoCADBackendInterface):
                 except (AttributeError, Exception) as e:
                     all_rejected = False
                     self.log.safe_log_insert(
-                        f"等待 AutoCAD 就緒... ({attempt + 1}/{retry_count}) [{type(e).__name__}]\n")
+                        f"等待 {cad_label} 就緒... ({attempt + 1}/{retry_count}) [{type(e).__name__}]\n")
                     time.sleep(retry_delay)
             else:
                 if all_rejected:
                     self._log_com_rejected_help()
                 else:
                     self.log.safe_log_insert(
-                        "❌ 無法獲取 ActiveDocument，請確認 AutoCAD 已開啟且有文件。\n")
+                        f"❌ 無法獲取 ActiveDocument，請確認 {cad_label} 已開啟且有文件。\n")
                 self.doc = None
                 self.acad = None
+                self.connected_progid = None
                 # 原因已在上面說明，不再重複輸出後面那句籠統訊息
                 return
 
@@ -164,8 +239,8 @@ class UtilAutoCAD(AutoCADBackendInterface):
                 # 獲取檔案名稱及路徑
                 file_path = self.doc.FullName
                 file_name = self.doc.Name
-                self.log.safe_log_insert(f"AutoCAD 檔案名稱: {file_name}\n")
-                self.log.safe_log_insert(f"AutoCAD 檔案路徑: {file_path}\n")
+                self.log.safe_log_insert(f"{cad_label} 檔案名稱: {file_name}\n")
+                self.log.safe_log_insert(f"{cad_label} 檔案路徑: {file_path}\n")
                 
                 # 獲取並處理 PR No 及相關專案資料
                 active_layout = self._resolve_working_layout()
@@ -173,12 +248,12 @@ class UtilAutoCAD(AutoCADBackendInterface):
                 if active_layout:
                     self.process_pr_no(active_layout)
                 
-                self.log.safe_log_insert("成功連接到 AutoCAD。\n")
+                self.log.safe_log_insert(f"成功連接到 {cad_label}。\n")
             else:
-                self.log.safe_log_insert("無法取得 AutoCAD 文件，請確認 AutoCAD 已開啟且有文件。\n")
+                self.log.safe_log_insert(f"無法取得 {cad_label} 文件，請確認 {cad_label} 已開啟且有文件。\n")
                 
         except Exception as e:
-            main_body.after(1000, lambda e=e: self.log.safe_log_insert(f"連接 AutoCAD 時發生錯誤: {str(e)}\n"))
+            main_body.after(1000, lambda e=e: self.log.safe_log_insert(f"連接 {target_label} 時發生錯誤: {str(e)}\n"))
 
     def _resolve_working_layout(self):
         """決定要讀取 pr_no／專案資料的配置，一律排除 Model 空間。
@@ -215,19 +290,19 @@ class UtilAutoCAD(AutoCADBackendInterface):
         另開一個乾淨的 AutoCAD 實例則 COM 完全正常。
         """
         self.log.safe_log_insert(
-            "❌ AutoCAD 持續拒絕 COM 呼叫 (RPC_E_CALL_REJECTED)\n")
+            "❌ AutoCAD / ZWCAD 持續拒絕 COM 呼叫 (RPC_E_CALL_REJECTED)\n")
         self.log.safe_log_insert(
-            "   AutoCAD 已開啟且有文件，但它拒絕所有自動化呼叫 —— "
-            "這是該 AutoCAD 實例的狀態問題，與本程式無關。\n")
+            "   CAD 已開啟且有文件，但它拒絕所有自動化呼叫 —— "
+            "這是該 CAD 實例的狀態問題，與本程式無關。\n")
         self.log.safe_log_insert("   建議依序嘗試：\n")
         self.log.safe_log_insert(
-            "     1. 在 AutoCAD 中按 ESC，關閉所有對話框，確認命令列為 "
+            "     1. 在 CAD 中按 ESC，關閉所有對話框，確認命令列為 "
             "\"指令:\" 待命狀態\n")
         self.log.safe_log_insert(
-            "     2. 重新啟動 AutoCAD（先直接開啟 AutoCAD，再開圖檔，"
+            "     2. 重新啟動 AutoCAD / ZWCAD（先直接開啟 CAD，再開圖檔，"
             "不要用雙擊圖檔的方式啟動）\n")
         self.log.safe_log_insert(
-            "     3. 若仍無法連線，改用 IPC 模式（左側「模式」切換為 IPC）\n")
+            "     3. 若使用 AutoCAD 仍無法連線，可改用 IPC 模式（左側「模式」切換為 IPC）\n")
 
     def process_pr_no(self, layout_name):
         """
@@ -1503,18 +1578,26 @@ class UtilAutoCAD(AutoCADBackendInterface):
                 
                 center = definition_points[0]
                 point_on_circle = definition_points[1]
+                # 計算半徑
+                measured_value = ((point_on_circle[0] - center[0])**2 + 
+                                (point_on_circle[1] - center[1])**2)**0.5
                 
-                if text_position is None:
-                    # 計算徑向文字位置
+                # AddDimRadial(Center, ChordPoint, LeaderLength: Double)
+                if isinstance(text_position, (int, float)):
+                    leader_length = float(text_position)
+                    text_position = [(center[0] + point_on_circle[0]) / 2,
+                                     (center[1] + point_on_circle[1]) / 2, 0]
+                elif text_position is not None:
+                    leader_length = float(((text_position[0] - point_on_circle[0])**2 +
+                                           (text_position[1] - point_on_circle[1])**2)**0.5)
+                else:
+                    leader_length = float(measured_value * 0.5) if measured_value > 0 else 10.0
                     text_position = [(center[0] + point_on_circle[0]) / 2, 
                                    (center[1] + point_on_circle[1]) / 2, 0]
                 
                 dim_obj = space.AddDimRadial(self._to_point(center),
                                              self._to_point(point_on_circle),
-                                             self._to_point(text_position))
-                # 計算半徑
-                measured_value = ((point_on_circle[0] - center[0])**2 + 
-                                (point_on_circle[1] - center[1])**2)**0.5
+                                             leader_length)
                 
             elif dimension_type == "diameter":
                 # 直徑尺寸需要兩個對角點
@@ -1523,15 +1606,24 @@ class UtilAutoCAD(AutoCADBackendInterface):
                 
                 point1 = definition_points[0]
                 point2 = definition_points[1]
+                measured_value = ((point2[0] - point1[0])**2 + 
+                                (point2[1] - point1[1])**2)**0.5
                 
-                if text_position is None:
+                # AddDimDiametric(ChordPoint, FarChordPoint, LeaderLength: Double)
+                if isinstance(text_position, (int, float)):
+                    leader_length = float(text_position)
+                    text_position = [(point1[0] + point2[0]) / 2,
+                                     (point1[1] + point2[1]) / 2, 0]
+                elif text_position is not None:
+                    leader_length = float(((text_position[0] - point2[0])**2 +
+                                           (text_position[1] - point2[1])**2)**0.5)
+                else:
+                    leader_length = float(measured_value * 0.25) if measured_value > 0 else 10.0
                     text_position = [(point1[0] + point2[0]) / 2, 
                                    (point1[1] + point2[1]) / 2, 0]
                 
                 dim_obj = space.AddDimDiametric(self._to_point(point1), self._to_point(point2),
-                                                self._to_point(text_position))
-                measured_value = ((point2[0] - point1[0])**2 + 
-                                (point2[1] - point1[1])**2)**0.5
+                                                leader_length)
                 
             # 設定屬性
             dim_obj.Layer = layer
