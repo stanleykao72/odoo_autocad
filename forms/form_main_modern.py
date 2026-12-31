@@ -365,7 +365,7 @@ class ModernFormMain(ctk.CTk):
 
         self.btn_connect_autocad = ctk.CTkButton(
             self.sidebar,
-            text="📐 連接到 AutoCAD",
+            text="📐 連接到 CAD",
             command=self.connect_autocad,
             height=34,
             font=("Microsoft JhengHei UI", 13, "bold"),
@@ -436,13 +436,15 @@ class ModernFormMain(ctk.CTk):
         self.version_menu.pack(side="left", fill="x", expand=True)
 
     def _on_version_change(self, selected):
-        """處理 AutoCAD 版本選擇變更"""
+        """處理 CAD 版本選擇變更（支援 ZWCAD 與 AutoCAD）"""
         for v in self._autocad_versions:
             if v["name"] == selected:
                 progid = v["progid"]
                 self.autocad_dispatcher.set_autocad_version(progid=progid)
+                self._update_autocad_button_label()
+                self.update_connection_status()
                 self.log_util.safe_log_insert(
-                    f"[AutoCAD] 版本切換: {selected} (ProgID: {progid})\n")
+                    f"[CAD] 版本切換: {selected} (ProgID: {progid})\n")
                 break
 
     def _on_mode_switch(self, selected):
@@ -490,11 +492,12 @@ class ModernFormMain(ctk.CTk):
         self.start_layout_polling()
 
     def _update_autocad_button_label(self):
-        """根據模式更新 AutoCAD 按鈕文字"""
+        """根據模式與所選 CAD 更新連接按鈕文字"""
         if self.autocad_mode == "ipc":
             self.btn_connect_autocad.configure(text="📐 連接到 AutoCAD LT")
         else:
-            self.btn_connect_autocad.configure(text="📐 連接到 AutoCAD")
+            cad_label = getattr(self.autocad_util, 'cad_name', 'CAD') if hasattr(self, 'autocad_util') else 'CAD'
+            self.btn_connect_autocad.configure(text=f"📐 連接到 {cad_label}")
 
     def create_drawing_info_section(self):
         """創建圖面資訊區 — 顯示目前配置/專案/PR"""
@@ -767,11 +770,15 @@ class ModernFormMain(ctk.CTk):
                 hover_color="#0D47A1"
             )
         
-        # 更新AutoCAD狀態
+        # 更新 CAD 狀態（支援 ZWCAD / AutoCAD）
         mode_tag = f" ({self.autocad_mode.upper()})"
+        cad_label = (
+            getattr(self.autocad_util, 'cad_name', 'CAD')
+            if hasattr(self, 'autocad_util') else 'CAD'
+        )
         if hasattr(self, 'autocad_util') and self.autocad_util.connected_autocad():
             self.autocad_status_label.configure(
-                text=f"📐 AutoCAD{mode_tag}: ✅ 已連接"
+                text=f"📐 {cad_label}{mode_tag}: ✅ 已連接"
             )
             self.btn_connect_autocad.configure(
                 fg_color="#2E7D32",
@@ -779,7 +786,7 @@ class ModernFormMain(ctk.CTk):
             )
         else:
             self.autocad_status_label.configure(
-                text=f"📐 AutoCAD{mode_tag}: ❌ 未連接"
+                text=f"📐 {cad_label}{mode_tag}: ❌ 未連接"
             )
             self.btn_connect_autocad.configure(
                 fg_color="#7B1FA2",
@@ -856,16 +863,18 @@ class ModernFormMain(ctk.CTk):
             self.update_connection_status()
     
     def connect_autocad(self):
-        """連接到AutoCAD"""
+        """連接到 ZWCAD / AutoCAD"""
+        cad_label = getattr(self.autocad_util, 'cad_name', 'CAD')
         if self.log_util:
-            self.log_util.safe_log_insert("正在連接到 AutoCAD...\n")
+            self.log_util.safe_log_insert(f"正在連接到 {cad_label}...\n")
         
         self.autocad_util.connect_autocad(self.main_content)
+        self._update_autocad_button_label()
         self.update_connection_status()
         
         if self.autocad_util.connected_autocad():
             if self.log_util:
-                self.log_util.safe_log_insert("✅ 與 AutoCAD 連線成功\n")
+                self.log_util.safe_log_insert(f"✅ 與 {self.autocad_util.cad_name} 連線成功\n")
             
             # 更新MCP伺服器的AutoCAD dispatcher
             if hasattr(self, 'mcp_manager') and self.mcp_manager:

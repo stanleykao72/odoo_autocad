@@ -24,8 +24,8 @@ class UtilAutoCADDispatcher:
         self._mode = mode
         self._com_backend = None
         self._ipc_backend = None
-        # Version selection: COM progid or IPC target HWND
-        self._com_progid = "AutoCAD.Application"
+        # Version selection: COM progid ("auto" tries ZWCAD then AutoCAD) or IPC target HWND
+        self._com_progid = "auto"
         self._ipc_target_hwnd = None
         # COM 跨線程支援（見 _invoke）
         self._gui_proxy = None
@@ -131,6 +131,10 @@ class UtilAutoCADDispatcher:
             _logger.info(msg.rstrip('\n'))
 
     # === Proxy properties (forward to active backend) ===
+
+    @property
+    def cad_name(self):
+        return getattr(self._active, 'cad_name', 'AutoCAD')
 
     @property
     def acad(self):
