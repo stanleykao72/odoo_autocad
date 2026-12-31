@@ -84,6 +84,8 @@ db/*.sqlite3
 # 因此一律不追蹤實際設定檔，只保留 *.yaml.example 範本。
 config/*.yaml
 !config/*.yaml.example
+autolisp/config/*.yaml
+!autolisp/config/*.yaml.example
 
 # Temporary files
 *.tmp

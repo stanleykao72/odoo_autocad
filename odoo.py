@@ -19,6 +19,7 @@ from swagger_spec_validator.common import SwaggerValidationError
 
 # import YAML for init config
 from utility.util_load_yaml_config import LoadYamlConfig
+from utility.util_secrets import mask_url_token
 
 # for sqlite
 from models.server import Base as ServerBase
@@ -202,7 +203,7 @@ def connect_to_odoo(odoo_conn):
         #     'swagger file can be found at: {}.\n'.format(url)
         # )
 
-        _logger.info(f"Invalid swagger file. Please check to make sure the swagger file can be found at: {url}.\n")
+        _logger.info(f"Invalid swagger file. Please check to make sure the swagger file can be found at: {mask_url_token(url)}.\n")
 
         return
     except SwaggerValidationError:
